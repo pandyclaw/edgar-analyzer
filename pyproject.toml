@@ -25,6 +25,9 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.5",
 ]
+dashboard = [
+    "streamlit>=1.30",
+]
 
 [project.scripts]
 edgar-analyzer = "src.cli:main"
