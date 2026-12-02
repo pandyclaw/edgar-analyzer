@@ -1,21 +1,27 @@
 """CLI interface for edgar-analyzer.
 
 Usage:
-    edgar-analyzer compare AAPL MSFT GOOG
-    edgar-analyzer compare AAPL MSFT --filing-type 10-Q --output report.html
-    edgar-analyzer ratios AAPL
+    edgar-analyzer compare AAPL MSFT GOOG     # Side-by-side ratio comparison
+    edgar-analyzer ratios AAPL                 # Single company ratios
+    edgar-analyzer trend AAPL                  # Multi-year trend analysis
+    edgar-analyzer insiders AAPL               # Insider trading analysis
+    edgar-analyzer heatmap AAPL MSFT GOOG      # Visual ratio heatmap
 """
 
 from __future__ import annotations
 
 import click
 from rich.console import Console
+from rich.panel import Panel
 from rich.table import Table
 
+from src.charts import render_heatmap, render_insider_timeline, render_trend_chart
 from src.db import store_ratios
 from src.filings import get_latest_metrics
+from src.insiders import get_insider_trades
 from src.ratios import compute_ratios, format_ratio
 from src.report import generate_report
+from src.trends import get_multi_year_metrics
 
 console = Console()
 
@@ -30,10 +36,19 @@ PCT_RATIOS = {
 }
 
 
+def _cagr_color(val: float | None) -> str:
+    return "green" if (val or 0) > 0 else "red"
+
+
 @click.group()
 def main():
-    """SEC EDGAR filing analyzer — financial metrics and company comparisons."""
+    """SEC EDGAR research tool — financial analysis, trends, insider trading."""
     pass
+
+
+# ---------------------------------------------------------------------------
+# compare (existing, unchanged)
+# ---------------------------------------------------------------------------
 
 
 @main.command()
@@ -47,10 +62,7 @@ def main():
 )
 @click.option("--output", "-o", default=None, help="Output HTML file path")
 def compare(tickers: tuple[str, ...], filing_type: str, output: str | None):
-    """Compare financial ratios across multiple companies.
-
-    Example: edgar-analyzer compare AAPL MSFT GOOG
-    """
+    """Compare financial ratios across multiple companies."""
     if len(tickers) < 2:
         console.print("[red]Need at least 2 tickers to compare.[/red]")
         raise SystemExit(1)
@@ -94,6 +106,11 @@ def compare(tickers: tuple[str, ...], filing_type: str, output: str | None):
     console.print(f"\n[green]Report saved to {output_path}[/green]")
 
 
+# ---------------------------------------------------------------------------
+# ratios (existing, unchanged)
+# ---------------------------------------------------------------------------
+
+
 @main.command()
 @click.argument("ticker")
 @click.option(
@@ -104,10 +121,7 @@ def compare(tickers: tuple[str, ...], filing_type: str, output: str | None):
     help="Filing type (default: 10-K annual)",
 )
 def ratios(ticker: str, filing_type: str):
-    """Show financial ratios for a single company.
-
-    Example: edgar-analyzer ratios AAPL
-    """
+    """Show financial ratios for a single company."""
     ticker = ticker.upper()
     console.print(f"[blue]Fetching {filing_type} for {ticker}...[/blue]")
 
@@ -150,6 +164,203 @@ def ratios(ticker: str, filing_type: str):
         table.add_row(cat_display, r.name, val_str, r.formula)
 
     console.print(table)
+
+
+# ---------------------------------------------------------------------------
+# trend (NEW)
+# ---------------------------------------------------------------------------
+
+
+@main.command()
+@click.argument("ticker")
+def trend(ticker: str):
+    """Multi-year financial trend analysis with charts.
+
+    Example: edgar-analyzer trend AAPL
+    """
+    ticker = ticker.upper()
+    console.print(f"[blue]Analyzing {ticker} multi-year trends...[/blue]\n")
+
+    analysis = get_multi_year_metrics(ticker)
+
+    # Summary panel
+    cagr_rev = f"{analysis.revenue_cagr:.1%}" if analysis.revenue_cagr else "N/A"
+    cagr_ni = f"{analysis.net_income_cagr:.1%}" if analysis.net_income_cagr else "N/A"
+    console.print(
+        Panel(
+            f"[bold]{analysis.company_name}[/bold] ({analysis.ticker})\n\n"
+            f"Revenue CAGR: [{_cagr_color(analysis.revenue_cagr)}]{cagr_rev}[/]\n"
+            f"Net Income CAGR: [{_cagr_color(analysis.net_income_cagr)}]{cagr_ni}[/]\n"
+            f"Margin trend: {analysis.margin_trend}\n"
+            f"Leverage trend: {analysis.leverage_trend}",
+            title="Trend Summary",
+            border_style="blue",
+        )
+    )
+
+    # Year-by-year table
+    table = Table(title="Annual Financials", show_header=True, header_style="bold")
+    table.add_column("Year")
+    table.add_column("Revenue", justify="right")
+    table.add_column("Net Income", justify="right")
+    table.add_column("Op Margin", justify="right")
+    table.add_column("Net Margin", justify="right")
+    table.add_column("FCF", justify="right")
+    table.add_column("EPS", justify="right")
+    table.add_column("D/E", justify="right")
+
+    for y in analysis.years:
+        rev = f"${y.revenue / 1e9:.1f}B" if y.revenue else "N/A"
+        ni = f"${y.net_income / 1e9:.1f}B" if y.net_income else "N/A"
+        opm = f"{y.operating_income / y.revenue:.1%}" if y.operating_income and y.revenue else "N/A"
+        nm = f"{y.net_income / y.revenue:.1%}" if y.net_income and y.revenue else "N/A"
+        fcf = f"${y.free_cash_flow / 1e9:.1f}B" if y.free_cash_flow else "N/A"
+        eps = f"${y.eps:.2f}" if y.eps else "N/A"
+        de = (
+            f"{y.total_liabilities / y.stockholders_equity:.2f}"
+            if y.total_liabilities and y.stockholders_equity
+            else "N/A"
+        )
+
+        table.add_row(y.year, rev, ni, opm, nm, fcf, eps, de)
+
+    console.print(table)
+
+    # Generate and save chart
+    chart_path = f"reports/{ticker}_trend.png"
+    render_trend_chart(analysis, save_path=chart_path)
+    console.print(f"\n[green]Trend chart saved to {chart_path}[/green]")
+
+
+# ---------------------------------------------------------------------------
+# insiders (NEW)
+# ---------------------------------------------------------------------------
+
+
+@main.command()
+@click.argument("ticker")
+@click.option("--months", "-m", default=12, help="Months of history (default: 12)")
+def insiders(ticker: str, months: int):
+    """Analyze insider trading activity from Form 4 filings.
+
+    Example: edgar-analyzer insiders AAPL
+    """
+    ticker = ticker.upper()
+    console.print(f"[blue]Parsing Form 4 filings for {ticker} (last {months} months)...[/blue]\n")
+
+    analysis = get_insider_trades(ticker, months=months)
+
+    console.print(f"[bold]{analysis.company_name}[/bold] — {len(analysis.trades)} insider trades\n")
+
+    # Sentiment summary
+    table = Table(title="Insider Sentiment", show_header=True, header_style="bold")
+    table.add_column("Window")
+    table.add_column("Buys", justify="right")
+    table.add_column("Sells", justify="right")
+    table.add_column("Net Value", justify="right")
+    table.add_column("Signal")
+
+    for s in [analysis.sentiment_3m, analysis.sentiment_6m, analysis.sentiment_12m]:
+        net_color = "green" if s.net_value > 0 else "red" if s.net_value < 0 else "dim"
+        signal_color = (
+            "green" if s.signal == "NET BUY" else "red" if s.signal == "NET SELL" else "dim"
+        )
+        table.add_row(
+            s.window_label,
+            f"{s.total_buys} (${s.buy_value / 1e6:.1f}M)",
+            f"{s.total_sells} (${s.sell_value / 1e6:.1f}M)",
+            f"[{net_color}]${s.net_value / 1e6:+.1f}M[/{net_color}]",
+            f"[{signal_color}]{s.signal}[/{signal_color}]",
+        )
+
+    console.print(table)
+
+    # Largest trades
+    if analysis.trades:
+        console.print()
+        top = Table(title="Largest Transactions", show_header=True, header_style="bold")
+        top.add_column("Date")
+        top.add_column("Insider")
+        top.add_column("Position", style="dim")
+        top.add_column("Type")
+        top.add_column("Value", justify="right")
+        top.add_column("Shares", justify="right")
+        top.add_column("Price", justify="right")
+        top.add_column("10b5-1")
+
+        sorted_trades = sorted(analysis.trades, key=lambda t: t.value, reverse=True)
+        for t in sorted_trades[:10]:
+            type_color = "green" if t.transaction_type == "buy" else "red"
+            top.add_row(
+                t.date,
+                t.insider_name,
+                t.position,
+                f"[{type_color}]{t.transaction_type.upper()}[/{type_color}]",
+                f"${t.value / 1e6:.2f}M",
+                f"{t.shares:,.0f}",
+                f"${t.price_per_share:.2f}",
+                "Yes" if t.is_10b5_1 else "",
+            )
+
+        console.print(top)
+
+    # Clusters
+    if analysis.clusters:
+        console.print()
+        console.print("[yellow]Trading Clusters Detected:[/yellow]")
+        for c in analysis.clusters:
+            console.print(
+                f"  {c['date']}: {c['count']}× {c['direction']} "
+                f"(${c['total_value'] / 1e6:.1f}M) by {', '.join(c['insiders'][:3])}"
+            )
+
+    # Save chart
+    chart_path = f"reports/{ticker}_insiders.png"
+    render_insider_timeline(analysis, save_path=chart_path)
+    console.print(f"\n[green]Insider timeline saved to {chart_path}[/green]")
+
+
+# ---------------------------------------------------------------------------
+# heatmap (NEW)
+# ---------------------------------------------------------------------------
+
+
+@main.command()
+@click.argument("tickers", nargs=-1, required=True)
+@click.option("--output", "-o", default=None, help="Output PNG file path")
+def heatmap(tickers: tuple[str, ...], output: str | None):
+    """Generate a z-scored financial ratio heatmap.
+
+    Example: edgar-analyzer heatmap AAPL MSFT GOOG AMZN META
+    """
+    if len(tickers) < 2:
+        console.print("[red]Need at least 2 tickers.[/red]")
+        raise SystemExit(1)
+
+    company_ratios = {}
+
+    for ticker in tickers:
+        ticker = ticker.upper()
+        console.print(f"[blue]Fetching {ticker}...[/blue]")
+        try:
+            metrics = get_latest_metrics(ticker)
+            company_ratios[ticker] = compute_ratios(metrics)
+            console.print(f"  [green]✓[/green] {metrics.company_name}")
+        except Exception as e:
+            console.print(f"  [red]✗ {ticker}: {e}[/red]")
+
+    if len(company_ratios) < 2:
+        console.print("[red]Need at least 2 successful fetches.[/red]")
+        raise SystemExit(1)
+
+    output_path = output or f"reports/heatmap_{'_'.join(company_ratios.keys())}.png"
+    render_heatmap(company_ratios, save_path=output_path)
+    console.print(f"\n[green]Heatmap saved to {output_path}[/green]")
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
 
 
 def _print_comparison_table(company_ratios: dict[str, list]) -> None:
