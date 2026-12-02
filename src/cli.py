@@ -524,6 +524,72 @@ def segments(ticker: str):
 
 
 # ---------------------------------------------------------------------------
+# report (NEW — comprehensive single-company tear sheet)
+# ---------------------------------------------------------------------------
+
+
+@main.command()
+@click.argument("ticker")
+@click.option("--output", "-o", default=None, help="Output HTML file path")
+def report(ticker: str, output: str | None):
+    """Generate a comprehensive equity research report.
+
+    Combines all analyses into a single HTML tear sheet:
+    ratios, trends, insider activity, DuPont, Piotroski, Altman Z, segments.
+
+    Example: edgar-analyzer report AAPL
+    """
+    ticker = ticker.upper()
+    console.print(f"[blue]Generating comprehensive report for {ticker}...[/blue]")
+
+    # Gather all data
+    console.print("  Fetching financials...")
+    metrics = get_latest_metrics(ticker)
+    ratios = compute_ratios(metrics)
+
+    console.print("  Analyzing trends...")
+    trends = get_multi_year_metrics(ticker)
+
+    console.print("  Parsing insider trades...")
+    insider = get_insider_trades(ticker, months=12, max_filings=30)
+
+    console.print("  Computing scores...")
+    dupont = dupont_decomposition(metrics)
+    fscore = piotroski_fscore(metrics)
+    z = altman_z_score(metrics)
+
+    console.print("  Extracting segments...")
+    segs = get_revenue_segments(ticker)
+
+    console.print("  Generating charts...")
+    trend_chart = render_trend_chart(trends)
+    insider_chart = render_insider_timeline(insider)
+
+    # Build the HTML report
+    from src.report_full import generate_full_report
+
+    output_path = output or f"reports/{ticker}_report.html"
+    generate_full_report(
+        ticker=ticker,
+        company_name=metrics.company_name,
+        metrics=metrics,
+        ratios=ratios,
+        trends=trends,
+        insider=insider,
+        dupont=dupont,
+        fscore=fscore,
+        z_score=z,
+        segments=segs,
+        trend_chart_b64=trend_chart,
+        insider_chart_b64=insider_chart,
+        output_path=output_path,
+    )
+
+    console.print(f"\n[green]Full report saved to {output_path}[/green]")
+    console.print("[dim]Open in a browser to view.[/dim]")
+
+
+# ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
 
