@@ -21,6 +21,7 @@ from src.filings import get_latest_metrics
 from src.insiders import get_insider_trades
 from src.ratios import compute_ratios, format_ratio
 from src.report import generate_report
+from src.scoring import dupont_decomposition, piotroski_fscore
 from src.trends import get_multi_year_metrics
 
 console = Console()
@@ -359,8 +360,102 @@ def heatmap(tickers: tuple[str, ...], output: str | None):
 
 
 # ---------------------------------------------------------------------------
+# fundamentals (NEW)
+# ---------------------------------------------------------------------------
+
+
+@main.command()
+@click.argument("ticker")
+def fundamentals(ticker: str):
+    """DuPont decomposition + Piotroski F-score.
+
+    Example: edgar-analyzer fundamentals AAPL
+    """
+    ticker = ticker.upper()
+    console.print(f"[blue]Analyzing {ticker} fundamentals...[/blue]\n")
+
+    metrics = get_latest_metrics(ticker)
+
+    # DuPont decomposition
+    dupont = dupont_decomposition(metrics)
+
+    console.print(
+        Panel(
+            f"[bold]DuPont Analysis[/bold] — {metrics.company_name}\n\n"
+            f"ROE = Net Margin × Asset Turnover × Equity Multiplier\n"
+            f"    = {_fmt_pct(dupont.net_margin)} × "
+            f"{_fmt_ratio(dupont.asset_turnover)} × "
+            f"{_fmt_ratio(dupont.equity_multiplier)}\n"
+            f"    = {_fmt_pct(dupont.reconstructed_roe)}\n\n"
+            f"Primary driver: {dupont.primary_driver}",
+            title="DuPont Decomposition",
+            border_style="blue",
+        )
+    )
+
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Component")
+    table.add_column("Value", justify="right")
+    table.add_column("Meaning")
+
+    table.add_row(
+        "Net Margin",
+        _fmt_pct(dupont.net_margin),
+        "How much profit per dollar of revenue",
+    )
+    table.add_row(
+        "Asset Turnover",
+        _fmt_ratio(dupont.asset_turnover),
+        "Revenue generated per dollar of assets",
+    )
+    table.add_row(
+        "Equity Multiplier",
+        _fmt_ratio(dupont.equity_multiplier),
+        "Total assets per dollar of equity (leverage)",
+    )
+    table.add_row(
+        "ROE",
+        _fmt_pct(dupont.roe),
+        "Return on shareholders' equity",
+    )
+
+    console.print(table)
+
+    # Piotroski F-score (without prior year for now)
+    fscore = piotroski_fscore(metrics)
+
+    color = "green" if fscore.total >= 7 else "yellow" if fscore.total >= 4 else "red"
+    console.print()
+    console.print(
+        Panel(
+            f"[bold {color}]{fscore.total}/9[/bold {color}] — {fscore.assessment}\n",
+            title="Piotroski F-Score",
+            border_style=color,
+        )
+    )
+
+    sig_table = Table(show_header=True, header_style="bold")
+    sig_table.add_column("Signal")
+    sig_table.add_column("Pass", justify="center")
+
+    for name, passed in fscore.signals.items():
+        icon = "[green]✓[/green]" if passed else "[red]✗[/red]"
+        sig_table.add_row(name, icon)
+
+    console.print(sig_table)
+
+
+# ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
+
+
+def _fmt_pct(val: float | None) -> str:
+    return f"{val:.1%}" if val is not None else "N/A"
+
+
+def _fmt_ratio(val: float | None) -> str:
+    return f"{val:.2f}x" if val is not None else "N/A"
 
 
 def _print_comparison_table(company_ratios: dict[str, list]) -> None:
