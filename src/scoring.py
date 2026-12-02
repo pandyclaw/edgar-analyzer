@@ -184,3 +184,83 @@ def piotroski_fscore(
         signals=signals,
         assessment=PiotroskiScore.assess(total),
     )
+
+
+# ---------------------------------------------------------------------------
+# Altman Z-Score
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class AltmanZScore:
+    """Altman Z-score for bankruptcy prediction.
+
+    Z > 2.99: Safe zone
+    1.81 < Z < 2.99: Grey zone (caution)
+    Z < 1.81: Distress zone
+    """
+
+    z_score: float | None
+    zone: str  # "Safe", "Grey", "Distress"
+    x1: float | None  # Working Capital / Total Assets
+    x2: float | None  # Retained Earnings / Total Assets (approx w/ equity)
+    x3: float | None  # EBIT / Total Assets
+    x4: float | None  # Equity / Total Liabilities
+    x5: float | None  # Revenue / Total Assets
+
+
+def altman_z_score(metrics: FinancialMetrics) -> AltmanZScore:
+    """Compute Altman Z-score from financial metrics.
+
+    Z = 1.2×X1 + 1.4×X2 + 3.3×X3 + 0.6×X4 + 1.0×X5
+
+    Where:
+    X1 = Working Capital / Total Assets
+    X2 = Retained Earnings / Total Assets (approx: equity / total assets)
+    X3 = EBIT / Total Assets
+    X4 = Market Cap / Total Liabilities (approx: equity / liabilities)
+    X5 = Revenue / Total Assets
+    """
+    m = metrics
+
+    if not m.total_assets or m.total_assets <= 0:
+        return AltmanZScore(None, "Insufficient Data", None, None, None, None, None)
+
+    ta = m.total_assets
+
+    # X1: Working Capital / Total Assets
+    wc = ((m.current_assets or 0) - (m.current_liabilities or 0)) if m.current_assets else None
+    x1 = wc / ta if wc is not None else None
+
+    # X2: Retained Earnings / Total Assets (approximate with equity)
+    x2 = m.stockholders_equity / ta if m.stockholders_equity else None
+
+    # X3: EBIT / Total Assets (use operating income as EBIT proxy)
+    x3 = m.operating_income / ta if m.operating_income else None
+
+    # X4: Equity / Total Liabilities (book value proxy for market cap)
+    x4 = (
+        m.stockholders_equity / m.total_liabilities
+        if m.stockholders_equity and m.total_liabilities and m.total_liabilities > 0
+        else None
+    )
+
+    # X5: Revenue / Total Assets
+    x5 = m.revenue / ta if m.revenue else None
+
+    # Compute Z
+    if all(v is not None for v in [x1, x2, x3, x4, x5]):
+        z = 1.2 * x1 + 1.4 * x2 + 3.3 * x3 + 0.6 * x4 + 1.0 * x5  # type: ignore[operator]
+    else:
+        z = None
+
+    if z is None:
+        zone = "Insufficient Data"
+    elif z > 2.99:
+        zone = "Safe"
+    elif z > 1.81:
+        zone = "Grey"
+    else:
+        zone = "Distress"
+
+    return AltmanZScore(z_score=z, zone=zone, x1=x1, x2=x2, x3=x3, x4=x4, x5=x5)

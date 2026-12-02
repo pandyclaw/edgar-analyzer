@@ -21,7 +21,8 @@ from src.filings import get_latest_metrics
 from src.insiders import get_insider_trades
 from src.ratios import compute_ratios, format_ratio
 from src.report import generate_report
-from src.scoring import dupont_decomposition, piotroski_fscore
+from src.scoring import altman_z_score, dupont_decomposition, piotroski_fscore
+from src.segments import get_revenue_segments
 from src.trends import get_multi_year_metrics
 
 console = Console()
@@ -443,6 +444,83 @@ def fundamentals(ticker: str):
         sig_table.add_row(name, icon)
 
     console.print(sig_table)
+
+    # Altman Z-score
+    z = altman_z_score(metrics)
+    z_color = "green" if z.zone == "Safe" else "yellow" if z.zone == "Grey" else "red"
+    z_val = f"{z.z_score:.2f}" if z.z_score else "N/A"
+    console.print()
+    console.print(
+        Panel(
+            f"[bold {z_color}]{z_val}[/bold {z_color}] — {z.zone} Zone\n\n"
+            f"Z = 1.2×X1 + 1.4×X2 + 3.3×X3 + 0.6×X4 + 1.0×X5\n"
+            f"X1 (WC/TA): {_fmt_ratio(z.x1)}  "
+            f"X2 (RE/TA): {_fmt_ratio(z.x2)}  "
+            f"X3 (EBIT/TA): {_fmt_ratio(z.x3)}\n"
+            f"X4 (Eq/TL): {_fmt_ratio(z.x4)}  "
+            f"X5 (Rev/TA): {_fmt_ratio(z.x5)}",
+            title="Altman Z-Score",
+            border_style=z_color,
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# segments (NEW)
+# ---------------------------------------------------------------------------
+
+
+@main.command()
+@click.argument("ticker")
+def segments(ticker: str):
+    """Revenue segmentation by product and geography.
+
+    Example: edgar-analyzer segments AAPL
+    """
+    ticker = ticker.upper()
+    console.print(f"[blue]Extracting revenue segments for {ticker}...[/blue]\n")
+
+    analysis = get_revenue_segments(ticker)
+
+    console.print(
+        f"[bold]{analysis.company_name}[/bold] — "
+        f"FY {analysis.year} — "
+        f"Total Revenue: ${(analysis.total_revenue or 0) / 1e9:.1f}B\n"
+    )
+
+    if analysis.product_segments:
+        table = Table(title="Revenue by Product/Service", show_header=True, header_style="bold")
+        table.add_column("Segment")
+        table.add_column("Revenue", justify="right")
+        table.add_column("% of Total", justify="right")
+        table.add_column("", justify="left")
+
+        for s in analysis.product_segments:
+            pct = f"{s.pct_of_total:.1%}" if s.pct_of_total else "—"
+            bar_width = int((s.pct_of_total or 0) * 30)
+            bar = "[blue]" + "█" * bar_width + "[/blue]"
+            table.add_row(s.name, f"${s.revenue / 1e9:.1f}B", pct, bar)
+
+        console.print(table)
+        console.print()
+
+    if analysis.geo_segments:
+        table = Table(title="Revenue by Geography", show_header=True, header_style="bold")
+        table.add_column("Region")
+        table.add_column("Revenue", justify="right")
+        table.add_column("% of Total", justify="right")
+        table.add_column("", justify="left")
+
+        for s in analysis.geo_segments:
+            pct = f"{s.pct_of_total:.1%}" if s.pct_of_total else "—"
+            bar_width = int((s.pct_of_total or 0) * 30)
+            bar = "[green]" + "█" * bar_width + "[/green]"
+            table.add_row(s.name, f"${s.revenue / 1e9:.1f}B", pct, bar)
+
+        console.print(table)
+
+    if not analysis.product_segments and not analysis.geo_segments:
+        console.print("[dim]No segment data available in XBRL filings.[/dim]")
 
 
 # ---------------------------------------------------------------------------
