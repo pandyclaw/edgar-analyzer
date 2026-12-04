@@ -4,6 +4,10 @@
 
 SEC EDGAR research tool for equity analysis. Pulls financial data directly from XBRL filings — multi-year trends, insider trading, ratio comparisons, and visual heatmaps.
 
+**[Try the web version →](https://anthonyshi.com/projects/edgar)** — analyze any ticker in your browser.
+
+Also available as a Python CLI with 8 commands and a Streamlit dashboard.
+
 ## Commands
 
 ### `compare` — Side-by-side ratio comparison
